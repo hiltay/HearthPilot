@@ -330,12 +330,13 @@ namespace SabberStoneCore.Actions
 							c.Game.PowerHistory.Add(PowerHistoryBuilder.BlockStart(BlockType.TRIGGER, c.Id, "", 6, 0, effectIndex: -1));
 
 						var mulliganList = c.HandZone.Where(p => !choices.Contains(p.Id) && !p.Card.Id.Equals("GAME_005")).ToList();
-						mulliganList.ForEach(p =>
+						int replaced = 0;
+						for (; replaced < mulliganList.Count; replaced++)
 						{
-							// only excluded Start of Game sources left: nothing to deal, the card stays
-							if (StartOfGameRules.OpeningBlocked(c)) return;
+							// Leave the remaining slots untouched when no eligible replacement is left.
+							if (c.DeckZone.IsEmpty || StartOfGameRules.OpeningBlocked(c)) break;
 
-							// drawing a new one
+							IPlayable p = mulliganList[replaced];
 							IPlayable playable = c.DeckZone.Remove(StartOfGameRules.OpeningPick(c) ?? c.DeckZone.TopCard);
 
 							if (AddHandPhase.Invoke(c, playable))
@@ -343,10 +344,12 @@ namespace SabberStoneCore.Actions
 								c.HandZone.Swap(p, playable);
 							}
 
-							// removing old one
 							RemoveFromZone(c, p);
-							ShuffleIntoDeck(c, null, p);
-						});
+						}
+
+						// A returned entity is eligible for the turn draw, never for a later replacement.
+						for (int i = 0; i < replaced; i++)
+							ShuffleIntoDeck(c, null, mulliganList[i]);
 
 						if (c.Game.History)
 							c.Game.PowerHistory.Add(PowerHistoryBuilder.BlockEnd());
