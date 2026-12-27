@@ -3088,6 +3088,12 @@ internal static partial class TurnValueExperiment
             max_distinct_search_roots = rootCoverage.DefaultIfEmpty().Max(),
             v5_hits = batcher == null && !binary && !fastPath ? (long?)null : V5PathGuard.Hits - v5Before }, AutoJson).AsObject();
         if (reportFull || options.ContainsKey("opp_mull_draws")) summary["opp_mull_draws"] = oppMullDraws;
+        if (reportFull)
+        {
+            summary["learner_cfg"] = AutoRolloutOpponentConfig(search, lethalMs, true);
+            summary["include_privileged"] = privileged;
+            summary["group_k"] = groups;
+        }
         summary["opp_cfg"] = settings == null ? AutoRolloutOpponentConfig(otherSearch, oppLethalMs, reportFull) : null;
         Console.WriteLine(summary.ToJsonString());
         return games > 0 && (!binary || errors == 0) ? 0 : 1;

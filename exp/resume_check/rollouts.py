@@ -60,6 +60,10 @@ def check_summary(summary, games):
     # The synchronous JSONL path without fastpath omits null v5_hits. With
     # opp_model=self, ResolveOpponentSearch returns the learner's search object.
     require(summary.get("v5_hits", 0) == 0, "Unexpected v5 calls")
+    if "include_privileged" in summary or "group_k" in summary:
+        require(summary.get("include_privileged") is False
+                and type(summary.get("group_k")) is int and summary["group_k"] == 1
+                and "learner_cfg" in summary, "Invalid rollout configuration receipt")
     expected = dict(SearchMode="gumbel", RolloutK=4, GumbelM=4, LethalK=4, DeterministicSearch=True)
     require(all(summary["opp_cfg"].get(k) == v for k, v in expected.items()), "Unexpected opp_cfg")
     if "learner_cfg" in summary:

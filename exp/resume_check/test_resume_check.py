@@ -29,6 +29,22 @@ class InputChecks(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 check_summary(summary | changes, games)
 
+    def test_full_configuration_receipt(self):
+        search = dict(SearchMode="gumbel", RolloutK=4, GumbelM=4, LethalK=4, DeterministicSearch=True)
+        summary = dict(games=2, errors=0, steps=2, record=True, opp_cfg=search,
+                       learner_cfg=search, include_privileged=False, group_k=1)
+        games = [{"Steps": [{}]}, {"Steps": [{}]}]
+        check_summary(summary, games)
+        for field in ("include_privileged", "group_k", "learner_cfg"):
+            partial = summary.copy()
+            del partial[field]
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                check_summary(partial, games)
+        for changes in (dict(group_k=2), dict(group_k=True), dict(include_privileged=True),
+                        dict(learner_cfg=dict(search, GumbelM=2))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                check_summary(summary | changes, games)
+
     def test_search_alignment(self):
         action = dict(SourceTokenIdx=1, TargetTokenIdx=-1)
         step = dict(Actions=[action, action], State=dict(Tokens=[{}]), ChosenIdx=0,
