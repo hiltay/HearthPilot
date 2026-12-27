@@ -16,8 +16,13 @@ def check_search(step):
             pos = action[key]
             require(type(pos) is int and (pos == -1 or 1 <= pos <= len(step["State"]["Tokens"])),
                     f"Invalid {key}")
-    if n == 1 and "SearchQ" not in step and "SearchVisits" not in step:
-        return False
+    if "SearchQ" not in step and "SearchVisits" not in step:
+        # The engine can choose a lethal before Gumbel search. Preserve the
+        # observed action but never manufacture Q labels for that decision.
+        value = step.get("OldValueProb")
+        if n == 1 or ("RootValueLogit" not in step and step.get("OldLogProb") == 0
+                      and type(value) in (int, float) and 0 <= value <= 1):
+            return False
     q, visits = step.get("SearchQ"), step.get("SearchVisits")
     require(isinstance(q, list) and isinstance(visits, list) and len(q) == len(visits) == n,
             "Misaligned or absent search labels")

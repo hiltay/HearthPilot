@@ -50,6 +50,12 @@ class InputChecks(unittest.TestCase):
         step = dict(Actions=[action, action], State=dict(Tokens=[{}]), ChosenIdx=0,
                     SearchQ=[1., 0.], SearchVisits=[1, 2])
         self.assertTrue(check_search(step))
+        direct = {k: v for k, v in step.items() if k not in ("SearchQ", "SearchVisits")}
+        direct.update(OldLogProb=0, OldValueProb=.9)
+        self.assertFalse(check_search(direct))
+        for invalid in (dict(SearchQ=[1., 0.]), dict(SearchVisits=[1, 2]), dict(RootValueLogit=.2)):
+            with self.assertRaises(ValueError):
+                check_search(direct | invalid)
         self.assertFalse(check_search(dict(step, SearchVisits=[0, 2])))
         for changes in (dict(ChosenIdx=2), dict(ChosenIdx=-1), dict(SearchQ=[1., float("nan")]),
                         dict(SearchQ=[0.]), dict(SearchVisits=None), dict(SearchVisits=[1]),
