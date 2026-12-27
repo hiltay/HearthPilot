@@ -7,8 +7,16 @@ import torch
 from torch import nn
 
 
+def _constant_key(tensor):
+    # A pointer alone cannot distinguish two views into the same storage.
+    return tensor.data_ptr(), tensor.dtype, tensor.shape, tensor.stride()
+
+
 class _Replay:
-    def __init__(self, run, x, mask):
+    def __init__(self, run, x, mask, cos, sin):
+        # CUDA stores addresses, not Python references. Pin both RoPE views for
+        # the graph lifetime, including if the model later replaces its buffers.
+        self.constants = cos, sin
         # Independent pool and static buffers per model, stream and shape.
         stream = torch.cuda.Stream(device=x.device)
         stream.wait_stream(torch.cuda.current_stream(x.device))
@@ -47,19 +55,21 @@ class _GameStack(nn.Module):
         shape = tuple(x.shape[:2])
         if (shape not in self.shapes or not x.is_cuda or self.training
                 or not torch.is_inference_mode_enabled() or torch.is_autocast_enabled()
-                or not x.is_contiguous() or (mask is not None and mask.dtype != torch.bool)):
+                or not x.is_contiguous() or (mask is not None and (
+                    mask.dtype != torch.bool or mask.device != x.device or not mask.is_contiguous()
+                    or mask.shape != (x.size(0), 1, 1, x.size(1))))):
             self.stats["fallback"] += 1
             return run(x, mask)
 
         with torch.cuda.device(x.device):
-            key = (x.device, x.dtype, shape, mask is not None, cos.data_ptr(), sin.data_ptr(),
-                   torch.cuda.current_stream().cuda_stream)
+            key = (x.device, x.dtype, x.shape, mask is not None,
+                   _constant_key(cos), _constant_key(sin), torch.cuda.current_stream().cuda_stream)
             if key not in self.cache:
                 if self.stats["captures"] >= self.limit:
                     self.stats["fallback"] += 1
                     return run(x, mask)
                 t0 = perf_counter()
-                replay = _Replay(run, x, mask)
+                replay = _Replay(run, x, mask, cos, sin)
                 actual = replay(x, mask)
                 if not torch.equal(actual, run(x, mask)) or not torch.isfinite(actual).all():
                     raise RuntimeError("CUDA graph differs from eager game stack")

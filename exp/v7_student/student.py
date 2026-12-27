@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 import json
 import math
 from pathlib import Path
+from time import perf_counter
 
 import torch
 from torch import nn
@@ -144,8 +145,16 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.)
     print("Parameters", sum(p.numel() for p in model.parameters()))
     print("Validation before", json.dumps(measure(model, validation)[0], allow_nan=False))
+    elapsed = 0.
     for step in range(1, args.steps + 1):
-        print("Step", step, json.dumps(update(model, optimizer, train), allow_nan=False))
+        start = perf_counter()
+        result = update(model, optimizer, train)
+        elapsed += perf_counter() - start
+        print("Step", step, json.dumps(result, allow_nan=False))
+    rows = sum(len(b["values"]) for b in train)
+    throughput = dict(seconds=elapsed, rows_per_step=rows, rows_per_second=rows * args.steps / elapsed,
+                      updates_per_second=args.steps / elapsed)
+    print("Training throughput", json.dumps(throughput, allow_nan=False))
     metrics, reference = measure(model, validation)
     print("Validation after", json.dumps(metrics, allow_nan=False))
     args.out.parent.mkdir(parents=True, exist_ok=True)

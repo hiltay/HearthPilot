@@ -1,6 +1,7 @@
-"""Integration checks using local, unmodified engine observations and S8 labels."""
+"""Snapshot-free contract tests plus integration checks on local engine observations."""
 
 import json
+import math
 import os
 from pathlib import Path
 import unittest
@@ -10,9 +11,60 @@ import torch
 from exp.v62 import gpu_server as server
 from exp.v62.encoder_v2 import V622Encoder, build_wire_lookup, collate_steps_v2
 from exp.v62.v7_manifest import resolve_v7_path
-from exp.v7_student.graphs import game_graphs
+from exp.v7_student.graphs import _constant_key, game_graphs
 from exp.v7_student.records import ROUTES, encode_inputs, read_rollout, wire_row
 from exp.v7_student.student import load_student, losses, update
+
+
+class ContractTest(unittest.TestCase):
+    """Tensor arithmetic and error paths only. These are not game samples."""
+
+    def test_masked_kl_and_value_loss(self):
+        # KL([.75, .25] || [.5, .5]) with a padded column in the middle.
+        valid = torch.tensor([[0, -1, 1]])
+        target = torch.tensor([[math.log(3.), -torch.inf, 0.]])
+        scores = torch.tensor([[0., -torch.inf, 0.]], requires_grad=True)
+        batch = dict(route="policy", inputs=dict(action_pos=valid), logits=target, values=torch.zeros(1))
+        value, kl = losses(batch, scores, torch.zeros(1))
+        self.assertAlmostEqual(value.item(), math.log(2.), places=6)
+        self.assertAlmostEqual(kl.item(), .75 * math.log(1.5) + .25 * math.log(.5), places=6)
+        kl.sum().backward()
+        torch.testing.assert_close(scores.grad, torch.tensor([[-.25, 0., .25]]))
+        with self.assertRaises(ValueError):
+            losses(batch, torch.zeros_like(scores), torch.zeros(1))
+        with self.assertRaises(ValueError):
+            losses(dict(batch, logits=target[:, :1]), scores, torch.zeros(1))
+
+    def test_value_routes_are_independent_of_policy(self):
+        for name in ("turn0", "value"):
+            batch = dict(route=name, values=torch.tensor([1.]))
+            value, kl = losses(batch, None, torch.zeros(1))
+            self.assertIsNone(kl)
+            self.assertAlmostEqual(value.item(), 1. + math.log(2.), places=6)
+            with self.assertRaises(ValueError):
+                losses(batch, None, torch.zeros(2))
+
+    def test_constant_views_and_scope(self):
+        matrix = torch.arange(16).view(4, 4)
+        self.assertEqual(_constant_key(matrix), _constant_key(matrix[:]))
+        for other in (matrix.T, matrix[:2], matrix.view(torch.float64), matrix.clone()):
+            self.assertNotEqual(_constant_key(matrix), _constant_key(other))
+        model = torch.nn.Module()
+        model.game_blocks = blocks = torch.nn.ModuleList()
+        model.norm = norm = torch.nn.Identity()
+        model.eval()
+        with game_graphs([model], []):
+            self.assertIs(model.game_blocks, blocks)
+        with game_graphs([model], [(1, 4)]) as stats:
+            stack = model.game_blocks[0]
+            for x in (matrix.unsqueeze(0), matrix[:2].unsqueeze(0)):
+                torch.testing.assert_close(stack(x, matrix, matrix, None), x, rtol=0, atol=0)
+            self.assertEqual((stats["captures"], stats["hits"], stats["fallback"]), (0, 0, 2))
+        with self.assertRaises(ValueError):
+            with game_graphs([model, model], [(1, 1)]):
+                self.fail("Duplicate model should have failed")
+        self.assertIs(model.game_blocks, blocks)
+        self.assertIs(model.norm, norm)
 
 
 @unittest.skipUnless(os.getenv("V7_ROLLOUT"), "set V7_ROLLOUT to a paired public rollout")
@@ -82,7 +134,15 @@ class ObservationTest(unittest.TestCase):
         expected = run()
         with game_graphs([model], [a["token_ids"].shape]) as stats:
             torch.testing.assert_close(run(), expected, rtol=0, atol=0)
-        self.assertEqual((stats["captures"], stats["hits"], stats["fallback"]), (1, 2, 1))
+            self.assertEqual((stats["captures"], stats["hits"], stats["fallback"]), (1, 2, 1))
+            # A replaced RoPE buffer must neither match the old graph nor leave it dangling.
+            pointer = model.cos.data_ptr()
+            model.cos = model.cos.clone()
+            torch.testing.assert_close(model(b, "policy"), expected[1], rtol=0, atol=0)
+            self.assertEqual(stats["captures"], 2)
+            first = next(iter(model.game_blocks[0].cache.values()))
+            self.assertEqual(first.constants[0].data_ptr(), pointer)
+            torch.testing.assert_close(first.constants[0], model.cos[:a["token_ids"].size(1)])
 
 
 @unittest.skipUnless(os.getenv("V7_TARGETS") and os.getenv("V7_STUDENT"),
